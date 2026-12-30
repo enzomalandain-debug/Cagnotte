@@ -83,6 +83,8 @@ button:disabled{opacity:.5;cursor:default}
 .stub+.stub{border-left:2px dashed var(--perf)}
 .stub span{font-size:12.5px;opacity:.85}
 .stub b{display:block;font-family:var(--f-display);font-size:25px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15}
+.ticket-stubs.one{grid-template-columns:1fr}
+.stub small{display:block;font-size:12px;opacity:.75;margin-top:1px}
 
 /* rows */
 .rows{display:flex;flex-direction:column}
@@ -432,12 +434,14 @@ function calc(){
     if(pr.firstMonth&&pr.endRule&&pr.month)ms=monthsBetween(pr.firstMonth,lastPayMonth(pr.month,pr.endRule));
     else if(pr.firstMonth&&+pr.installments>0)ms=monthsBetween(pr.firstMonth,addMonth(pr.firstMonth,+pr.installments-1));
     else if(pr.month){ms=monthsBetween(legacyStart,pr.month);own=false}
-    if(pr.month&&(!own||(ms.length&&ms[0]<legacyStart)))prevM=pr.month;
-    const mem=Array.isArray(pr.members)&&pr.members.length?pr.members.filter(id=>S.people[id]):active.filter(p=>ms.some(m=>inPeriod(p,m,start)&&shareFor(p,m).ski>0)).map(p=>p.id);
+    if(pr.excluded)ms=[];
+    if(!pr.excluded&&pr.month&&(!own||(ms.length&&ms[0]<legacyStart)))prevM=pr.month;
+    const mem=pr.excluded?[]:Array.isArray(pr.members)&&pr.members.length?pr.members.filter(id=>S.people[id]):active.filter(p=>ms.some(m=>inPeriod(p,m,start)&&shareFor(p,m).ski>0)).map(p=>p.id);
     /* Financement : « monthly » = mensualité connue, « expenses » = prix estimé avec les dépenses prévues,
        « goal » = prix total connu. */
     let mode=null,goal=null,perMonth=null;
-    if(pr.mode==='monthly'){if(+pr.perMonth>0){mode='monthly';perMonth=+pr.perMonth}}
+    if(pr.excluded){}
+    else if(pr.mode==='monthly'){if(+pr.perMonth>0){mode='monthly';perMonth=+pr.perMonth}}
     else if(pr.mode==='expenses'){mode='expenses';const g=plannedOf(pr.id);goal=g>0?g:null}
     else if(pr.mode==='rest')mode='rest';
     else if(+pr.goal>0){mode='goal';goal=+pr.goal}
@@ -561,7 +565,7 @@ function calc(){
       }
     }
     x.target=w.mode==='monthly'?w.perMonth:(x.needed!=null&&x.toCollect>0.005?ceilE(x.needed):null);
-    proj[pr.id]=x;order.push(pr.id);if(!x.passed)live.push(x);
+    proj[pr.id]=x;order.push(pr.id);if(!x.passed&&!pr.excluded)live.push(x);
   }
   const current=live.length?live[0].pr.id:null;
   if(live[0]){live[0].isFirst=true;live[0].next=live[1]||null}
@@ -571,10 +575,26 @@ function calc(){
   const reserveEnd=r2(reserve+expCr-cmo*creditDates(today,horizon+'-31').length);
   const nextCredit=cmo&&!creditDone?(creditDates(today,addMonth(cm,36)+'-31')[0]||null):null;
   const monthlyCrIn=active.reduce((s,p)=>s+(inPeriod(p,cm,start)?shareFor(p,cm).credit:0),0);
-  return {today,cm,start,months,est,pot,reserve,owe,proj,order,crOrder:crOrder.map(pr=>pr.id),current,horizon,reserveEnd,nextCredit,monthlyCrIn,vIn,vOut,cEnd,remainingCredit,creditDone,surplus,unalloc:r2(unalloc),capital:r2(cmo*remainingCredit)};
+  /* Argent disponible le 1er jour du grand voyage. Le crédit compte comme une dépense : pas de réserve à part.
+     = solde du compte + cotisations attendues jusqu'au mois d'avant le départ − prélèvements du crédit d'ici là
+       − ce qui reste à payer sur les voyages d'avant (hors projets sortis des calculs). */
+  const big=bigTrip(prs);let dispo=null;
+  if(big&&isMonth(big.month)){
+    const lastM=addMonth(big.month,-1);
+    let inc=0;for(const m of monthsBetween(start,lastM))for(const p of active)if(unpaid(p,m)){const r=rateFor(p,m).monthly;if(r>0)inc+=r}
+    const crN=cmo&&!creditDone?creditDates(today,lastM+'-31').length:0;
+    let due=0;const dueList=[];
+    for(const id of order){const y=proj[id];if(id===big.id||y.pr.excluded||!y.pr.month||y.pr.month>=big.month)continue;if(y.remaining>0.005){due+=y.remaining;dueList.push(y.pr.name)}}
+    dispo={pid:big.id,name:big.name,month:big.month,lastM,est,inc:r2(inc),crN,credit:r2(cmo*crN),due:r2(due),dueList,total:r2(est+inc-cmo*crN-due)};
+  }
+  return {dispo,today,cm,start,months,est,pot,reserve,owe,proj,order,crOrder:crOrder.map(pr=>pr.id),current,horizon,reserveEnd,nextCredit,monthlyCrIn,vIn,vOut,cEnd,remainingCredit,creditDone,surplus,unalloc:r2(unalloc),capital:r2(cmo*remainingCredit)};
 }
 
 function stateCard(t,txt,btn){return `<section class="card"><h2>${t}</h2><p class="note">${txt}</p>${btn||''}</section>`}
+/* Le grand voyage : Voyage 2028 (ou le premier projet de 2028 qui n'est pas un ski). */
+function bigTrip(prs){const isSki=p=>/ski/i.test(p.name||''),L=prs.filter(p=>!p.excluded);return L.find(p=>p.id==='voyage2028')||L.find(p=>!isSki(p)&&/2028/.test(p.name||''))||L.find(p=>!isSki(p)&&String(p.month||'').startsWith('2028'))||null}
+const isBig=(c,x)=>!!(c.dispo&&c.dispo.pid===x.pr.id&&!x.passed);
+const bigBud=(c,x)=>isBig(c,x)?c.dispo.total:x.budget;
 function statusChip(x){if(x.passed)return '<span class="chip">Terminé</span>';const cm=todayStr().slice(0,7);return (x.isFirst||(x.win.length&&x.win[0]<=cm))?'<span class="chip ok">En cours</span>':'<span class="chip">À venir</span>'}
 const mShort=m=>MOIS_C[+m.slice(5)-1]+' '+m.slice(0,4);
 const winText=x=>x.win.length?`${x.win.length} mensualité${x.win.length>1?'s':''}, de ${mShort(x.win[0])} à ${mShort(x.win[x.win.length-1])}`:'aucun mois de versement';
@@ -595,27 +615,38 @@ function creditCard(c,hz){
   const st=S.settings;
   if(c.creditDone)return `<section class="card">
   <h2>Crédit <span class="chip ok">Remboursé</span></h2>
-  <div class="rows">${row('Réserve restante',`<span class="${c.reserve<0?'neg':''}">${eur(c.reserve)}</span>`)}</div>
-  ${c.reserve>0&&W()?`<div class="actions" style="margin-top:8px"><button class="btn block" data-act="credit-transfer">Basculer ${eur(c.reserve)} vers les voyages</button></div>`:''}
-  <p class="note">Les parts crédit de chacun vont maintenant aux voyages.</p>
+  <p class="note">Le crédit est fini : toute la cotisation va maintenant aux voyages.</p>
 </section>`;
   const rows=[row('Prochain prélèvement',c.nextCredit?eur(st.creditMonthly)+' · '+fmtDate(c.nextCredit):'Aucun')];
   if(c.cEnd){
     rows.push(row(`Dernière mensualité<div class="note">${c.remainingCredit} prélèvement${c.remainingCredit>1?'s':''} restant${c.remainingCredit>1?'s':''}</div>`,mYear(c.cEnd)));
     rows.push(row('Reste à rembourser',eur(c.capital)));
   }
-  rows.push(row('Part crédit versée chaque mois',eur(c.monthlyCrIn)));
-  if(c.cEnd&&c.surplus!=null)rows.push(`<div class="row total"><div class="l">Réserve à la fin du crédit<div class="note">si tout le monde paie</div></div><div class="r ${c.surplus<0?'neg':''}">${eur(c.surplus)}</div></div>`);
-  else rows.push(`<div class="row total"><div class="l">Réserve crédit fin ${hz}<div class="note">si tout le monde paie</div></div><div class="r ${c.reserveEnd<0?'neg':''}">${eur(c.reserveEnd)}</div></div>`);
   let more='';
-  if(c.surplus>0)more+=`<p class="note">Une fois le crédit fini, ce surplus pourra être transféré vers le projet de ton choix. Après ${mYear(c.cEnd).toLowerCase()}, les parts crédit basculent vers les voyages.</p>`;
-  if(c.surplus!=null&&c.surplus<0)more+=`<p class="warn">La réserve ne suffira pas : il manquera ${eur(-c.surplus)}.${W()?' <button class="linkbtn" data-act="extra-new">Faire un virement exceptionnel</button>':''}</p>`;
   if(!c.cEnd)more+=`<p class="note">Indique la dernière échéance dans Réglages pour voir la fin du crédit.</p>`;
-  return `<section class="card"><h2>Crédit</h2><div class="rows">${rows.join('')}</div>${more}<p class="note">La réserve crédit, c’est le livret moins le pot voyages.</p></section>`;
+  return `<section class="card"><h2>Crédit</h2><div class="rows">${rows.join('')}</div>${more}<p class="note">La cagnotte paie le crédit comme une dépense${c.dispo?` : il est déjà retiré de l’argent disponible au départ du ${esc(c.dispo.name)}`:''}.</p></section>`;
 }
 function budgetBlock(c,x,full){
   const pr=x.pr,id=esc(pr.id),rows=[];
   const L=x.ledger;
+  if(pr.excluded)return `<p class="note">Hors calcul${x.planned>0?` · dépenses prévues : ${eur(x.planned)}`:''}.</p>`;
+  if(isBig(c,x)){
+    const d=c.dispo;
+    rows.push(row('Sur le compte aujourd’hui',eur(d.est)));
+    if(d.inc>0.005)rows.push(row(`Cotisations d’ici le départ<div class="note">jusqu’en ${mYear(d.lastM).toLowerCase()}</div>`,'+ '+eur(d.inc)));
+    if(d.credit>0.005)rows.push(row(`Crédit qui reste à payer<div class="note">${d.crN} prélèvement${d.crN>1?'s':''}</div>`,'− '+eur(d.credit)));
+    if(d.due>0.005)rows.push(row(`Dépenses encore à payer avant<div class="note">${esc(d.dueList.join(', '))}</div>`,'− '+eur(d.due)));
+    rows.push(`<div class="row total"><div class="l">Disponible le 1er jour du voyage<div class="note">si tout le monde paie</div></div><div class="r ${d.total<0?'neg':''}">${eur(d.total)}</div></div>`);
+    const after=r2(d.total+L.toReceive-L.toRepay-x.remaining);
+    if(L.toReceive>0.005)rows.push(row(`Part des invités encore due`,'+ '+eur(L.toReceive)));
+    if(L.toRepay>0.005)rows.push(row(`Avances à rembourser`,'− '+eur(L.toRepay)));
+    if(x.remaining>0.005)rows.push(row('Dépenses prévues de ce voyage','− '+eur(x.remaining)));
+    if(x.remaining>0.005||L.toReceive>0.005||L.toRepay>0.005)rows.push(`<div class="row total"><div class="l">Restera après ces dépenses</div><div class="r ${after<0?'neg':''}">${eur(after)}</div></div>`);
+    let moreB=dayBudget(x);
+    if(after<0)moreB+=`<p class="warn">Il manquera ${eur(-after)} pour ce voyage.</p>`;
+    if(x.unest.length)moreB+=`<p class="warn">Sans montant prévu : ${x.unest.map(e=>esc(e.label).toLowerCase()).join(', ')}.</p>`;
+    return `<div class="rows">${rows.join('')}</div>${moreB}`;
+  }
   rows.push(row(`Collecté pour ce projet<div class="note">${winText(x)}${L.guestIn>0.005?` · dont ${eur(L.guestIn)} des invités`:''}</div>`,eur(x.collected)));
   const reimb=L.settles.some(s=>s.from==='pot'&&s.to!=='pot'),adv=x.exps.some(e=>(e.payments||[]).some(q=>q.by));
   if(x.paid>0)rows.push(row(`Dépenses déjà payées${reimb?'<div class="note">par la cagnotte, remboursements compris</div>':adv?'<div class="note">par la cagnotte</div>':''}`,'− '+eur(x.paid)));
@@ -652,10 +683,10 @@ function goalCard(c,x){
     let moreR=`<h3 class="mini">Ce qui va à ce voyage chaque mois</h3>${flowHtml(x)}<p class="note">Sur les ${eur(tot)} de chacun, le crédit passe d’abord, puis les voyages qui ont un prix ou une mensualité. Ce voyage prend le reste.</p>`;
     if(x.restZero.length&&!x.passed)moreR+=`<p class="warn">Certains mois, il ne reste rien pour ce voyage (${esc(namesOf(x.restZero))}) : les autres voyages prennent toute la part.</p>`;
     if(x.rateOff.length&&!x.passed)moreR+=`<p class="warn">La cotisation de ${esc(namesOf(x.rateOff))} n’est pas à ${eur(tot)} sur ces mois. Touche « Mettre à jour les cotisations ».</p>`;
-    if(x.planned>x.budget+0.005)moreR+=`<p class="warn">Les dépenses prévues (${eur(x.planned)}) dépassent le budget de ${eur(x.planned-x.budget)}.</p>`;
-    else if(x.planned>0)moreR+=`<p class="note">Dépenses prévues : ${eur(x.planned)}, il reste ${eur(x.budget-x.planned)}.</p>`;
+    if(x.planned>bigBud(c,x)+0.005)moreR+=`<p class="warn">Les dépenses prévues (${eur(x.planned)}) dépassent le budget de ${eur(x.planned-bigBud(c,x))}.</p>`;
+    else if(x.planned>0)moreR+=`<p class="note">Dépenses prévues : ${eur(x.planned)}, il reste ${eur(bigBud(c,x)-x.planned)}.</p>`;
     return `<section class="card"><h2>Financement <small>le reste de la cotisation</small></h2>
-      <div class="goalbig"><span>Budget prévu</span><b>${eur(x.budget)}</b><span>avec ce qui reste des ${eur(tot)} de chacun${x.collected>0.005?` · ${eur(x.collected)} déjà collectés`:''}</span></div>
+      <div class="goalbig"><span>${isBig(c,x)?'Disponible le 1er jour du voyage':'Budget prévu'}</span><b>${eur(bigBud(c,x))}</b><span>${isBig(c,x)?'solde du compte + cotisations d’ici le départ − crédit − autres dépenses · ':''}avec ce qui reste des ${eur(tot)} de chacun${x.collected>0.005?` · ${eur(x.collected)} déjà collectés`:''}</span></div>
       <div class="rows">${rowsR.join('')}</div>${moreR}
       ${edit?`<div class="actions">${x.U>0?`<button class="btn" data-act="goal-apply" data-id="${id}">Mettre à jour les cotisations</button>`:''}<button class="btn ghost" data-act="goal-edit" data-id="${id}">Modifier</button></div>`:''}</section>`;
   }
@@ -665,7 +696,7 @@ function goalCard(c,x){
   const crTxt=x.crCut>0&&x.crLast?`${eur(x.crCut)} pour le crédit jusqu’en ${mYear(x.crLast).toLowerCase()}`:'';
   const crIn=x.mode==='monthly'&&x.creditIn&&crTxt;
   let head;
-  if(x.mode==='monthly')head=`<div class="goalbig"><span>Budget prévu</span><b>${eur(x.budget)}</b><span>avec ${eur(x.perMonth)} par personne et par mois${crIn?`, dont ${crTxt}`:!x.creditIn&&crTxt?`, plus ${crTxt}`:''}${x.collected>0.005?` · ${eur(x.collected)} déjà collectés`:''}</span></div>`;
+  if(x.mode==='monthly')head=`<div class="goalbig"><span>${isBig(c,x)?'Disponible le 1er jour du voyage':'Budget prévu'}</span><b>${eur(bigBud(c,x))}</b><span>avec ${eur(x.perMonth)} par personne et par mois${crIn?`, dont ${crTxt}`:!x.creditIn&&crTxt?`, plus ${crTxt}`:''}${x.collected>0.005?` · ${eur(x.collected)} déjà collectés`:''}</span></div>`;
   else if(x.toCollect<=0.005)head=`<p class="warn" style="background:var(--ok-soft);color:var(--ok);margin:0 0 12px">${x.ledger.guestShare>0.005?`Part des cotisants réunie : ${eur(x.collected-x.ledger.guestIn)} collectés.${x.ledger.toReceive>0.005?` Les invités doivent encore ${eur(x.ledger.toReceive)}.`:''}`:`Objectif atteint : ${eur(x.collected)} collectés.`}</p>`;
   else if(x.needed==null)head=`<p class="warn" style="margin:0 0 12px">Toutes les mensualités sont passées et il manque ${eur(x.toCollect)}.${W()?' <button class="linkbtn" data-act="extra-new">Virement exceptionnel</button>':''}</p>`;
   else{
@@ -711,10 +742,9 @@ function vHome(c){
     <div class="ticket-sub"><span>Calé sur la banque ${fmtDateTime(st.anchorAt)}</span>${W()?`<button class="linkbtn" data-act="recal">Recaler</button>`:''}</div>
     ${W()?`<button class="btn share" data-act="share-state">Prévenir le groupe</button>`:''}
   </div>
-  <div class="ticket-stubs">
-    <div class="stub"><span>Pot voyages</span><b class="${c.pot<0?'neg':''}">${eur(c.pot)}</b></div>
-    <div class="stub"><span>Réserve crédit</span><b class="${c.reserve<0?'neg':''}">${eur(c.reserve)}</b></div>
-  </div>
+  ${c.dispo?`<div class="ticket-stubs one">
+    <div class="stub"><span>Disponible le 1er jour du ${esc(c.dispo.name)} · ${mYear(c.dispo.month).toLowerCase()}</span><b class="${c.dispo.total<0?'neg':''}">${eur(c.dispo.total)}</b><small>si tout le monde paie · crédit déjà retiré</small></div>
+  </div>`:''}
 </section>
 <section class="card">
   <h2>À relancer <small>${owe.length?eur(oweTotal)+' attendus':''}</small></h2>
@@ -730,7 +760,7 @@ ${cur?`<section class="card">
 </section>
 ${after?`<section class="card">
   <h2>Ensuite : ${esc(after.pr.name)} <small>${esc(projDate(after.pr))}</small></h2>
-  <div class="rows">${after.mode==='rest'?row('Cotisation','le reste des '+eur(after.total||0))+row('Budget prévu',eur(after.budget)):after.mode==='expenses'&&!after.goal?row('Prix estimé','à compléter'):(after.mode==='goal'||after.mode==='expenses')?row(after.mode==='goal'?'Objectif':'Prix estimé',eur(after.goal))+(after.target!=null?row('À mettre par personne',eur(after.target)+' / mois'):row('Déjà collecté',eur(after.collected))):after.mode==='monthly'?row('Mensualité par personne',eur(after.perMonth)+' / mois')+row('Budget prévu',eur(after.budget)):row('Collecté pour ce projet',eur(after.collected))+row(`Budget prévu<div class="note">avec les versements attendus</div>`,`<span class="${after.available<0?'neg':''}">${eur(after.available)}</span>`)}</div>
+  <div class="rows">${isBig(c,after)?row('Disponible le 1er jour',eur(c.dispo.total)):after.mode==='rest'?row('Cotisation','le reste des '+eur(after.total||0))+row('Budget prévu',eur(after.budget)):after.mode==='expenses'&&!after.goal?row('Prix estimé','à compléter'):(after.mode==='goal'||after.mode==='expenses')?row(after.mode==='goal'?'Objectif':'Prix estimé',eur(after.goal))+(after.target!=null?row('À mettre par personne',eur(after.target)+' / mois'):row('Déjà collecté',eur(after.collected))):after.mode==='monthly'?row('Mensualité par personne',eur(after.perMonth)+' / mois')+row('Budget prévu',eur(after.budget)):row('Collecté pour ce projet',eur(after.collected))+row(`Budget prévu<div class="note">avec les versements attendus</div>`,`<span class="${after.available<0?'neg':''}">${eur(after.available)}</span>`)}</div>
   ${after.mode?'':`<p class="note">Pas encore de financement. <a class="linkbtn" href="#voyages" data-act="go-proj" data-id="${esc(after.pr.id)}">Le choisir</a></p>`}
 </section>`:''}`:stateCard('Aucun voyage en cours','Crée un projet dans l’onglet Voyages pour suivre son budget.')}
 ${creditCard(c,hz)}`;
@@ -759,7 +789,7 @@ function vPay(c){
   const exTotal=extras.reduce((s,x)=>s+(+x.amount||0),0);
   const who=x=>x.person&&S.people[x.person]?S.people[x.person].name:'Plusieurs / autre';
   const moves=Object.values(S.moves).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
-  const moveSide=x=>x.dir==='transfer'?'réserve crédit → '+esc(projName(x.project)):x.target==='voyages'?'compte pour '+esc(projName(x.project)):'compte pour la réserve crédit';
+  const moveSide=x=>x.dir==='transfer'?'crédit → '+esc(projName(x.project)):x.target==='voyages'?'compte pour '+esc(projName(x.project)):'compte pour le crédit';
   return `
 ${W()?`<div class="toprow"><button class="btn" data-act="pay-new">Noter un versement</button><button class="btn ghost" data-act="extra-new">Virement exceptionnel</button></div>`:''}
 <section class="card">
@@ -848,7 +878,7 @@ function selProject(c){return (S.sel&&c.proj[S.sel])?S.sel:(c.current||c.order[0
 function vTrips(c){
   if(!c.order.length)return stateCard('Aucun projet','Crée un premier voyage pour suivre son budget.',W()?`<div class="actions" style="margin-top:10px"><button class="btn block" data-act="proj-new">Créer un projet</button></div>`:'');
   const sid=selProject(c),x=c.proj[sid],pr=x.pr;
-  const tabs=c.order.map(id=>{const y=c.proj[id];return `<button class="ptab" data-act="proj-sel" data-id="${esc(id)}" aria-pressed="${id===sid}"><b>${esc(y.pr.name)}</b><span>${y.passed?'Terminé':esc(projDate(y.pr))}</span></button>`}).join('')+(W()?`<button class="ptab add" data-act="proj-new">+ Projet</button>`:'');
+  const tabs=c.order.map(id=>{const y=c.proj[id];return `<button class="ptab" data-act="proj-sel" data-id="${esc(id)}" aria-pressed="${id===sid}"><b>${esc(y.pr.name)}</b><span>${y.pr.excluded?'Hors calcul':y.passed?'Terminé':esc(projDate(y.pr))}</span></button>`}).join('')+(W()?`<button class="ptab add" data-act="proj-new">+ Projet</button>`:'');
   const base=Math.max(x.paidAll+x.remaining+Math.max(x.available||0,0),1);
   const wP=Math.min(x.paidAll/base*100,100),wR=Math.min(x.remaining/base*100,100-wP);
   const vs=x.ledger.parts;
@@ -865,7 +895,7 @@ ${un}
   ${budgetBlock(c,x,true)}
   ${x.planned>0&&vs.length?`<p class="note">Dépenses prévues : ${eur(x.planned)}${x.rest.length?' hors '+restNames(x):''}, soit ${eur(per)} par participant.</p>`:''}
 </section>
-${goalCard(c,x)}
+${pr.excluded?`<section class="card"><h2>Hors calcul</h2><p class="sub">Ce voyage ne compte pas dans les calculs : il ne reçoit pas de cotisations, et ses dépenses ne sont pas retirées de l’argent disponible.</p>${W()?`<button class="btn ghost block" data-act="proj-incl" data-id="${esc(sid)}">Le remettre dans les calculs</button>`:''}</section>`:goalCard(c,x)}
 <section class="card">
   <h2>Dépenses <small>${x.exps.length?x.exps.length+' ligne'+(x.exps.length>1?'s':''):''}</small></h2>
   ${x.exps.length?`<div>${x.exps.map(e=>expRow(e,x)).join('')}</div>`:`<p class="note">Aucune dépense pour ce voyage. Ajoute la première : logement, transport, activités…</p>`}
@@ -952,7 +982,14 @@ function render(){
   if(cur)tripEl.textContent=cur.pr.name+(cur.pr.month?' · '+MOIS_C[+cur.pr.month.slice(5)-1]+' '+cur.pr.month.slice(2,4):'');
   view.innerHTML=r==='versements'?vPay(c):r==='voyages'?vTrips(c):r==='reglages'?vSet(c):vHome(c);
 }
-function refresh(){render();if(sheetState&&sheetState.live&&!isTyping(sheetEl))drawSheet();if(!notesCleaned&&allReady())setTimeout(cleanCopiedNotes,0)}
+function refresh(){render();if(sheetState&&sheetState.live&&!isTyping(sheetEl))drawSheet();if(!notesCleaned&&allReady())setTimeout(cleanCopiedNotes,0);if(!ski27Done&&allReady())setTimeout(skiOut,0)}
+/* Décision de la famille : le Ski 2027 ne compte plus dans les calculs (une seule fois ; réversible sur sa page). */
+let ski27Done=false;
+async function skiOut(){
+  if(ski27Done||!W()||!allReady()||!S.settings||S.settings.ski27Out1)return;ski27Done=true;
+  const ids=Object.values(S.projects).filter(p=>/ski/i.test(p.name||'')&&String(p.month||'').startsWith('2027')).map(p=>p.id);
+  try{for(const id of ids)await S.db.doc('projects/'+id).update({excluded:true});await S.db.doc('settings/main').update({ski27Out1:true});if(ids.length)toast('Ski 2027 retiré des calculs')}catch(err){console.error(err)}
+}
 view.addEventListener('focusout',()=>{if(pendingRender)setTimeout(()=>{if(!isTyping(view))render()},0)});
 window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0)});
 
@@ -1748,11 +1785,11 @@ function planHtml(withBtn){
     ${withBtn?`<div class="actions"><button class="btn block" data-act="plan-apply">Appliquer le plan</button></div>`:''}`;
 }
 function planHome(c){
-  if(!W()||S.settings.plan150At||S.planLater)return '';
+  if(!W()||S.settings.plan150At||S.settings.ski27Out1||S.planLater)return '';
   return `<section class="card plancard"><h2>Plan ${PLAN_TOTAL} € <small>prêt à appliquer</small></h2><p class="sub">Ce que l’appli va régler toute seule, en un geste :</p>${planHtml(true)}<button class="linkbtn" data-act="plan-later" style="margin-top:8px">Plus tard</button></section>`;
 }
 function planSettings(){
-  if(!W())return '';
+  if(!W()||S.settings.ski27Out1)return '';
   return `<section class="card"><h2>Plan ${PLAN_TOTAL} € <small>${S.settings.plan150At?'appliqué '+fmtDateTime(S.settings.plan150At):'pas encore appliqué'}</small></h2>
   <p class="sub">Ski, crédit et voyage 2028 avec ${PLAN_TOTAL} € par personne et par mois.</p><button class="btn ghost block" data-act="plan-open">${S.settings.plan150At?'Revoir et réappliquer':'Voir le plan'}</button></section>`;
 }
@@ -2207,7 +2244,7 @@ function sheetMove(){
         <div class="field"><label for="mv-d">Le</label><input id="mv-d" type="date" value="${esc(f.date)}"></div>
       </div>
       <div class="field"><label for="mv-l">C’est quoi ?</label><input id="mv-l" value="${esc(f.label)}" placeholder="ex. intérêts du livret"></div>
-      <span class="flabel">Compte pour</span>${seg('mv-t',f.target,[['reserve','La réserve crédit'],['voyages','Les voyages']])}
+      <span class="flabel">Compte pour</span>${seg('mv-t',f.target,[['reserve','Le crédit'],['voyages','Les voyages']])}
       <div class="actions"><button class="btn block" data-act="mv-save">Enregistrer</button></div>`},
     bind(root){bindInputs(root,{'mv-a':'amount','mv-d':'date','mv-l':'label'},f)},
     act:{
@@ -2485,6 +2522,7 @@ view.addEventListener('click',e=>{
   else if(a==='proj-sel'){S.sel=b.dataset.id;render()}
   else if(a==='guest-new'){if(W())sheetGuest(b.dataset.pid)}
   else if(a==='members'){if(W())sheetMembers(b.dataset.pid)}
+  else if(a==='proj-incl'){if(W())w(()=>S.db.doc('projects/'+b.dataset.id).update({excluded:false}),'Remis dans les calculs')}
   else if(a==='exp-bulk'){if(W())sheetExpBulk(b.dataset.id)}
   else if(a==='guest-del'){if(W())sheetGuestDel(b.dataset.pid,b.dataset.id)}
   else if(a==='settle-new'){if(W())sheetSettle(b.dataset.pid,{})}
@@ -2518,7 +2556,7 @@ view.addEventListener('change',async e=>{
 });
 
 /* ---------- version et mise à jour ---------- */
-const APP_VERSION='v14 · 8 nov. 2026';
+const APP_VERSION='v15 · 30 déc. 2026';
 /* Vide la copie hors connexion (pas les données) et recharge la dernière version publiée. */
 async function forceUpdate(btn){
   if(btn){btn.disabled=true;btn.textContent='Mise à jour…'}
